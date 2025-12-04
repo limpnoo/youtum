@@ -1,4 +1,4 @@
-import os, re, math
+import os, re
 from datetime import datetime, timedelta, timezone
 import streamlit as st
 from googleapiclient.discovery import build
@@ -57,36 +57,34 @@ def has_any(words, text:str)->bool:
     t = (text or "").lower()
     return any(w in t for w in words)
 
-KNOWLEDGE_CATEGORIES = {"27", "28", "26", "25"}
-KNOWLEDGE_WORDS = [
-    "how to","tutorial","guide","explained","explain","analysis","documentary",
-    "lecture","course","why","what is","tips","tricks","정보","과학","기술","해설",
-    "설명","분석","가이드","강의","강좌","다큐","노하우","팁"
-]
-def is_knowledge_item(item) -> bool:
-    title = (item.get("title") or "")
-    desc  = (item.get("description") or "")
-    cat   = str(item.get("categoryId") or "")
-    blob = f"{title}\n{desc}".lower()
-    if cat in KNOWLEDGE_CATEGORIES: return True
-    if any(w in blob for w in KNOWLEDGE_WORDS): return True
-    return False
+# 카테고리 ID -> 이름 매핑
+CATEGORY_NAMES = {
+    "1": "Film & Animation", "2": "Autos & Vehicles", "10": "Music",
+    "15": "Pets & Animals", "17": "Sports", "18": "Short Movies",
+    "19": "Travel & Events", "20": "Gaming", "21": "Videoblogging",
+    "22": "People & Blogs", "23": "Comedy", "24": "Entertainment",
+    "25": "News & Politics", "26": "Howto & Style", "27": "Education",
+    "28": "Science & Technology", "29": "Nonprofits & Activism",
+    "30": "Movies", "31": "Anime/Animation", "32": "Action/Adventure",
+    "33": "Classics", "34": "Documentary", "35": "Drama",
+    "36": "Family", "37": "Foreign", "38": "Horror", "39": "Sci-Fi/Fantasy",
+    "40": "Thriller", "41": "Shorts", "42": "Shows", "43": "Trailers"
+}
 
 # ---------- UI ----------
-st.set_page_config(page_title="YouTube Shorts Finder", page_icon="🎬", layout="wide")
-st.title("🎬 유튜브 쇼츠 인기 영상 검색기 (クォータ最適化)")
-st.caption("API クォータ大幅削減版 · 1回の検索で効率的に収集")
+st.set_page_config(page_title="YouTube Shorts Ranking", page_icon="🏆", layout="wide")
+st.title("🏆 유튜브 쇼츠 인기 랭킹 TOP 100")
+st.caption("기간별 조회수 상위 100개 순위 표시")
 
 with st.sidebar:
-    st.header("設定")
+    st.header("설정")
     api_key = st.text_input("YouTube API 키", value=os.environ.get("YOUTUBE_API_KEY",""), type="password")
     period_days = st.selectbox("조회 기간(업로드 후)", [3,7,14,30], index=2)
     korean_only = st.checkbox("한국어만 검색/표시", value=False)
-    st.markdown("힌디어/인도권 스크립트는 기본 제외됩니다.")
     keyword = st.text_input("검색 키워드(선택)", value="")
     region = st.selectbox("검색 지역", ["KR (대한민국)","US (미국)","JP (일본)","GB (영국)","VN (베트남)","ID (인도네시아)"], index=0)
-    pages = st.slider("검색 페이지 수", 1, 5, 3)  # 최大5ページに削減
-    blocked = st.text_area("차단할 채널(쉼표 구분)", placeholder="예: 채널명1, UCxxxxxx, 채널명2")
+    pages = st.slider("검색 페이지 수", 1, 10, 5)
+    blocked = st.text_area("차단할 채널(쉼표 구분)", value="CuRe 구래, Cadel and Mia", placeholder="예: 채널명1, UCxxxxxx, 채널명2")
 
     country_choices = ["IN","PK","BD","NP","BT","LK","MM","MV"]
     exclude_countries = st.multiselect("제외할 채널 국가(ISO2)", country_choices, default=country_choices)
@@ -94,7 +92,6 @@ with st.sidebar:
     block_kids = st.checkbox("키즈 영상 차단", value=True)
     block_anime = st.checkbox("애니메이션/만화 차단", value=True)
     block_gaming = st.checkbox("게임 영상 차단", value=True)
-    knowledge_only = st.checkbox("지식/정보 영상만 보기", value=False)
 
     run = st.button("🔍 검색 시작")
 
@@ -105,18 +102,16 @@ def effective_query(q:str)->str:
     q=q.strip()
     return q if q else "#shorts"
 
-# 【最適化】1回の検索で必要な情報をすべて取得
 def search_and_hydrate(ytc, published_after: str, q: str, korean_only: bool, region_code: str, pages: int):
     video_ids = []
     token = None
     
-    # Step 1: search.list で動画IDを収集（コスト: 100 per call）
     for _ in range(pages):
         params = {
-            "part": "id",  # snippetは不要、IDだけ取得
+            "part": "id",
             "type": "video",
             "publishedAfter": published_after,
-            "order": "viewCount",  # 人気順
+            "order": "viewCount",
             "maxResults": 50,
             "q": effective_query(q),
             "videoDuration": "short"
@@ -133,7 +128,6 @@ def search_and_hydrate(ytc, published_after: str, q: str, korean_only: bool, reg
     if not video_ids:
         return []
     
-    # Step 2: videos.list で詳細情報を一括取得（コスト: 1 per call）
     results = []
     for i in range(0, len(video_ids), 50):
         batch_ids = video_ids[i:i+50]
@@ -167,7 +161,6 @@ def search_and_hydrate(ytc, published_after: str, q: str, korean_only: bool, reg
     
     return results
 
-# 【最適化】チャンネル国情報を一括取得
 def hydrate_channel_country(ytc, items):
     ids = list({it["channelId"] for it in items if it.get("channelId")})
     if not ids:
@@ -215,31 +208,40 @@ def is_kids_anime_gaming(item, block_kids: bool, block_anime: bool, block_gaming
     if block_gaming and has_any(GAME_WORDS, blob): return True
     return False
 
-def filter_stage(items, max_secs: int, min_views: int, days: int, korean_only: bool, blocked_list,
-                 exclude_countries: list[str], block_kids: bool, block_anime: bool, block_gaming: bool,
-                 knowledge_only: bool):
+def filter_and_rank(items, days: int, korean_only: bool, blocked_list,
+                    exclude_countries: list[str], block_kids: bool, 
+                    block_anime: bool, block_gaming: bool):
     keep = []
     after = datetime.now(timezone.utc) - timedelta(days=days)
     
     for it in items:
+        # 채널 국가 필터
         if (it.get("channelCountry") or "") in exclude_countries:
             continue
         
+        # Shorts 길이 확인 (60초 이하)
         sec = iso8601_to_seconds(it.get("duration", ""))
-        if sec > max_secs: continue
-        if it.get("viewCount", 0) < min_views: continue
+        if sec > 60:
+            continue
         
+        # 날짜 필터
         try:
             dt = datetime.fromisoformat(it.get("publishedAt", "").replace("Z", "+00:00"))
             if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
-            if dt < after: continue
+            if dt < after:
+                continue
         except:
             continue
         
-        if exclude_lang_or_indic(it, korean_only): continue
-        if is_kids_anime_gaming(it, block_kids, block_anime, block_gaming): continue
-        if knowledge_only and not is_knowledge_item(it): continue
+        # 언어/스크립트 필터
+        if exclude_lang_or_indic(it, korean_only):
+            continue
         
+        # 콘텐츠 필터
+        if is_kids_anime_gaming(it, block_kids, block_anime, block_gaming):
+            continue
+        
+        # 차단 채널
         name = (it.get("channelTitle") or "").lower().strip()
         cid = (it.get("channelId") or "").lower().strip()
         skip = False
@@ -249,12 +251,14 @@ def filter_stage(items, max_secs: int, min_views: int, days: int, korean_only: b
             if t == cid or t in name:
                 skip = True
                 break
-        if skip: continue
+        if skip:
+            continue
 
         keep.append(it)
     
+    # 조회수 기준 내림차순 정렬
     keep.sort(key=lambda x: x.get("viewCount", 0), reverse=True)
-    return keep
+    return keep[:100]  # 상위 100개만
 
 # ---------- run ----------
 if run:
@@ -265,65 +269,92 @@ if run:
     ytc = yt(api_key)
     region_code = region[:2]
     
-    with st.spinner("🔎 검색 중… (최적化版: API 呼び出し最小限)"):
+    with st.spinner("🔎 검색 중…"):
         pub_after = rfc3339_utc(int(period_days))
         
-        # 【最適化】1回の検索ですべて取得
         details = search_and_hydrate(ytc, pub_after, keyword, korean_only, region_code, pages)
         
-        st.info(f"✅ 取得完了: {len(details)}件の候補")
-        
         if not details:
-            st.warning("候補が見つかりませんでした。キーワードや期間を変更してみてください。")
+            st.warning("후보가 없습니다. 키워드나 기간을 변경해보세요.")
             st.stop()
         
-        # チャンネル国情報を追加
         details = hydrate_channel_country(ytc, details)
         blocked_list = [x for x in (blocked.split(",") if blocked else [])]
-    
-    # 表示セクション
-    def show_bucket(min_views, label, days, max_secs):
-        first = filter_stage(details, max_secs=max_secs, min_views=min_views, days=days,
-                           korean_only=korean_only, blocked_list=blocked_list,
-                           exclude_countries=exclude_countries,
-                           block_kids=block_kids, block_anime=block_anime, block_gaming=block_gaming,
-                           knowledge_only=knowledge_only)
         
-        if not first:
-            second = filter_stage(details, max_secs=75, min_views=min_views, days=max(30, days),
-                                korean_only=korean_only, blocked_list=blocked_list,
-                                exclude_countries=exclude_countries,
-                                block_kids=block_kids, block_anime=block_anime, block_gaming=block_gaming,
-                                knowledge_only=knowledge_only)
-            st.subheader(f"📊 {label} ({len(second)}개) — 자동완화 적용")
-            results = second
-        else:
-            st.subheader(f"📊 {label} ({len(first)}개)")
-            results = first
-        
-        if not results:
-            st.write("結果なし")
-        else:
-            cols_per_row = 2
-            rows = math.ceil(len(results) / cols_per_row)
-            for i in range(rows):
-                cols = st.columns(cols_per_row)
-                for j in range(cols_per_row):
-                    k = i * cols_per_row + j
-                    if k >= len(results): break
-                    r = results[k]
-                    if r.get("thumb"): cols[j].image(r["thumb"], use_container_width=True)
-                    url = f"https://www.youtube.com/shorts/{r['id']}"
-                    cc = r.get("channelCountry") or "?"
-                    cols[j].markdown(f"**[{r['title']}]({url})**")
-                    cols[j].write(f"채널: {r['channelTitle']} (국가 {cc}) · 조회수: {human_int(r.get('viewCount', 0))}")
-                    cols[j].write(f"업로드: {r.get('publishedAt', '?')} · 길이: {iso8601_to_seconds(r.get('duration', ''))}초")
+        # 필터링 및 랭킹
+        ranked = filter_and_rank(details, int(period_days), korean_only, blocked_list,
+                                exclude_countries, block_kids, block_anime, block_gaming)
     
-    show_bucket(500_000, "50만 이상", int(period_days), 60)
-    # show_bucket(1_000_000, "100만 이상", int(period_days), 60)
-    # show_bucket(5_000_000, "500만 이상", int(period_days), 60)
-    # show_bucket(10_000_000, "1000만 이상", int(period_days), 60)
+    st.success(f"✅ TOP {len(ranked)}개 영상 (최근 {period_days}일 기준)")
+    
+    if not ranked:
+        st.warning("필터링 후 결과가 없습니다. 필터 설정을 확인해주세요.")
+        st.stop()
+    
+    # 테이블 헤더
+    st.markdown("---")
+    header_cols = st.columns([0.5, 1, 3.5, 1.5, 1.5, 0.8, 1.2, 1.2])
+    header_cols[0].markdown("**#**")
+    header_cols[1].markdown("**Thumbnail**")
+    header_cols[2].markdown("**Title**")
+    header_cols[3].markdown("**Channel**")
+    header_cols[4].markdown("**Category**")
+    header_cols[5].markdown("**Duration**")
+    header_cols[6].markdown("**Views**")
+    header_cols[7].markdown("**Upload Date**")
+    st.markdown("---")
+    
+    # 각 영상을 한 줄씩 표시
+    for idx, item in enumerate(ranked, 1):
+        cols = st.columns([0.5, 1, 3.5, 1.5, 1.5, 0.8, 1.2, 1.2])
+        
+        # 순위
+        cols[0].markdown(f"**{idx}**")
+        
+        # 썸네일
+        thumb = item.get('thumb')
+        if thumb:
+            cols[1].image(thumb, use_container_width=True)
+        else:
+            cols[1].write("N/A")
+        
+        # 제목 (링크)
+        url = f"https://www.youtube.com/shorts/{item['id']}"
+        title = item.get('title', 'No Title')
+        cols[2].markdown(f"**[{title}]({url})**")
+        
+        # 채널명
+        channel = item.get('channelTitle', 'Unknown')
+        cols[3].write(channel)
+        
+        # 카테고리
+        cat_id = item.get('categoryId', '?')
+        category = CATEGORY_NAMES.get(cat_id, f"Unknown ({cat_id})")
+        cols[4].write(category)
+        
+        # 길이
+        duration = iso8601_to_seconds(item.get('duration', ''))
+        cols[5].write(f"{duration}s")
+        
+        # 조회수
+        views = human_int(item.get('viewCount', 0))
+        cols[6].write(views)
+        
+        # 업로드 날짜
+        upload_date = item.get('publishedAt', '')
+        if upload_date:
+            # ISO 포맷을 간단하게 변환 (YYYY-MM-DD)
+            try:
+                dt = datetime.fromisoformat(upload_date.replace("Z", "+00:00"))
+                date_str = dt.strftime("%Y-%m-%d")
+                cols[7].write(date_str)
+            except:
+                cols[7].write("N/A")
+        else:
+            cols[7].write("N/A")
+        
+        st.markdown("---")
 
 else:
     st.write("사이드바에서 설정 후 **검색 시작**을 눌러주세요.")
-    st.info("💡 **最適化ポイント**: search時はIDのみ取得 → videos.listで詳細一括取得")
+    st.info("💡 기간 내 조회수가 가장 높은 Shorts 영상 100개를 순위별로 표시합니다.")
