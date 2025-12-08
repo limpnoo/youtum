@@ -169,15 +169,20 @@ def hydrate_channel_country(ytc, items):
     mapping = {}
     for i in range(0, len(ids), 50):
         r = ytc.channels().list(
-            part="snippet",
+            part="snippet,statistics",
             id=",".join(ids[i:i+50]),
-            fields="items(id,snippet(country))"
+            fields="items(id,snippet(country),statistics(subscriberCount))"
         ).execute()
         for it in r.get("items", []):
-            mapping[it["id"]] = (it.get("snippet", {}) or {}).get("country")
+            mapping[it["id"]] = {
+                "country": (it.get("snippet", {}) or {}).get("country"),
+                "subscriberCount": int(it.get("statistics", {}).get("subscriberCount", 0) or 0)
+            }
     
     for it in items:
-        it["channelCountry"] = mapping.get(it.get("channelId"))
+        channel_data = mapping.get(it.get("channelId"), {})
+        it["channelCountry"] = channel_data.get("country")
+        it["subscriberCount"] = channel_data.get("subscriberCount", 0)
     return items
 
 def exclude_lang_or_indic(item, korean_only: bool) -> bool:
@@ -274,6 +279,8 @@ if run:
         
         details = search_and_hydrate(ytc, pub_after, keyword, korean_only, region_code, pages)
         
+        st.info(f"📊 API 검색 결과: {len(details)}개 후보 발견")
+        
         if not details:
             st.warning("후보가 없습니다. 키워드나 기간을 변경해보세요.")
             st.stop()
@@ -287,31 +294,41 @@ if run:
     
     st.success(f"✅ TOP {len(ranked)}개 영상 (최근 {period_days}일 기준)")
     
+    # 필터링 통계 표시
+    filtered_count = len(details) - len(ranked)
+    if filtered_count > 0:
+        with st.expander("🔍 필터링 통계"):
+            st.write(f"**총 검색 결과**: {len(details)}개")
+            st.write(f"**필터링 제외**: {filtered_count}개")
+            st.write(f"**최종 표시**: {len(ranked)}개")
+            st.info("💡 **100개 미만인 이유**: 검색 페이지 수를 늘리거나, 필터(키즈/애니/게임 차단, 제외 국가 등)를 완화해보세요.")
+    
     if not ranked:
         st.warning("필터링 후 결과가 없습니다. 필터 설정을 확인해주세요.")
         st.stop()
     
     # 테이블 헤더
     st.markdown("---")
-    header_cols = st.columns([0.5, 1, 3.5, 1.5, 1.5, 0.8, 1.2, 1.2])
+    header_cols = st.columns([0.4, 1.5, 3, 1.3, 1.2, 1.2, 0.7, 1, 1])
     header_cols[0].markdown("**#**")
     header_cols[1].markdown("**Thumbnail**")
     header_cols[2].markdown("**Title**")
     header_cols[3].markdown("**Channel**")
-    header_cols[4].markdown("**Category**")
-    header_cols[5].markdown("**Duration**")
-    header_cols[6].markdown("**Views**")
-    header_cols[7].markdown("**Upload Date**")
+    header_cols[4].markdown("**Subscribers**")
+    header_cols[5].markdown("**Category**")
+    header_cols[6].markdown("**Duration**")
+    header_cols[7].markdown("**Views**")
+    header_cols[8].markdown("**Upload Date**")
     st.markdown("---")
     
     # 각 영상을 한 줄씩 표시
     for idx, item in enumerate(ranked, 1):
-        cols = st.columns([0.5, 1, 3.5, 1.5, 1.5, 0.8, 1.2, 1.2])
+        cols = st.columns([0.4, 1.5, 3, 1.3, 1.2, 1.2, 0.7, 1, 1])
         
         # 순위
         cols[0].markdown(f"**{idx}**")
         
-        # 썸네일
+        # 썸네일 (크게 표시)
         thumb = item.get('thumb')
         if thumb:
             cols[1].image(thumb, use_container_width=True)
@@ -327,31 +344,43 @@ if run:
         channel = item.get('channelTitle', 'Unknown')
         cols[3].write(channel)
         
+        # 구독자수
+        subscribers = item.get('subscriberCount', 0)
+        if subscribers > 0:
+            if subscribers >= 1_000_000:
+                subs_display = f"{subscribers / 1_000_000:.1f}M"
+            elif subscribers >= 1_000:
+                subs_display = f"{subscribers / 1_000:.1f}K"
+            else:
+                subs_display = str(subscribers)
+            cols[4].write(subs_display)
+        else:
+            cols[4].write("N/A")
+        
         # 카테고리
         cat_id = item.get('categoryId', '?')
         category = CATEGORY_NAMES.get(cat_id, f"Unknown ({cat_id})")
-        cols[4].write(category)
+        cols[5].write(category)
         
         # 길이
         duration = iso8601_to_seconds(item.get('duration', ''))
-        cols[5].write(f"{duration}s")
+        cols[6].write(f"{duration}s")
         
         # 조회수
         views = human_int(item.get('viewCount', 0))
-        cols[6].write(views)
+        cols[7].write(views)
         
         # 업로드 날짜
         upload_date = item.get('publishedAt', '')
         if upload_date:
-            # ISO 포맷을 간단하게 변환 (YYYY-MM-DD)
             try:
                 dt = datetime.fromisoformat(upload_date.replace("Z", "+00:00"))
                 date_str = dt.strftime("%Y-%m-%d")
-                cols[7].write(date_str)
+                cols[8].write(date_str)
             except:
-                cols[7].write("N/A")
+                cols[8].write("N/A")
         else:
-            cols[7].write("N/A")
+            cols[8].write("N/A")
         
         st.markdown("---")
 
